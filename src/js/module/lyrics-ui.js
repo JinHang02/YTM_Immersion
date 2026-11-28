@@ -1291,6 +1291,7 @@ const syncTimedTextStage = (stage, activeEvents) => {
     const eventId = String(event.id);
     activeIds.add(eventId);
     let cue = existing.get(eventId);
+    const isNewCue = !cue;
     if (!cue) {
       cue = ownerDocument.createElement('div');
       cue.className = 'ytm-animated-caption-cue';
@@ -1300,6 +1301,7 @@ const syncTimedTextStage = (stage, activeEvents) => {
     }
     // appendChild は既存nodeを破棄せず、srv3の重なり順だけを揃える。
     stage.appendChild(cue);
+    if (isNewCue && typeof KoreanPronunciation !== 'undefined') KoreanPronunciation.decorateCue(cue, event.text, !!animatedCaptionData?._koreanJapanese);
   });
 
   existing.forEach((cue, eventId) => {
@@ -1310,6 +1312,9 @@ const syncTimedTextStage = (stage, activeEvents) => {
 function renderAnimatedTimedText(captionData) {
   if (!ui.lyrics || !captionData) return;
   animatedCaptionData = captionData;
+  const readingTexts = (captionData.events || []).map(event => String(event.text || ''));
+  captionData._koreanJapanese = readingTexts.some(text => /[ぁ-ゖァ-ヺ]/.test(text));
+  if (typeof KoreanPronunciation !== 'undefined') KoreanPronunciation.prepare(readingTexts);
   animatedCaptionFrameKey = '';
   // innerHTML差し替えによるscrollイベントをユーザースクロール扱いにしない
   suppressUserScrollDetection(500);
@@ -1650,6 +1655,31 @@ let _userPlaybackModeKey = null;
 const USER_PLAYBACK_MODE_GRACE_MS = 4000;
 let _userPlaybackModeUntil = 0;
 const playbackModeKeyTitle = (key) => String(key || '').split('///')[0].trim().toLowerCase();
+// 曲が変わった時の設定(config.trackChangePlaybackMode)の値
+const TRACK_CHANGE_MODES = ['song', 'keep', 'ytm'];
+const normalizeTrackChangeMode = (v) => (TRACK_CHANGE_MODES.includes(v) ? v : 'song');
+// 利用者が最後に自分で選んだ方('song' / 'video')。設定が「前のまま」の時、
+// 曲が変わったらこちらへ寄せる。読み込み直しても続くよう ytm_last_playback_mode に置く。
+// 拡張自身の切り替え(isTrusted が false)や、MV の無い曲で YTM が曲にした分は入らない。
+let _lastUserPlaybackMode = null;
+const rememberUserPlaybackMode = (mode) => {
+  if (mode !== 'song' && mode !== 'video') return;
+  _lastUserPlaybackMode = mode;
+  storage.set('ytm_last_playback_mode', mode);
+};
+const currentPlaybackModeChoice = () => {
+  const mode = document.querySelector('ytmusic-av-toggle')?.getAttribute('playback-mode');
+  return mode === 'OMV_PREFERRED' ? 'video' : mode === 'ATV_PREFERRED' ? 'song' : null;
+};
+// 曲が変わった時に寄せる先の playback-mode。null なら何もしない
+const wantedPlaybackModeOnTrackChange = () => {
+  const setting = normalizeTrackChangeMode(config.trackChangePlaybackMode);
+  if (setting === 'song') return 'ATV_PREFERRED';
+  if (setting !== 'keep') return null;
+  if (_lastUserPlaybackMode === 'video') return 'OMV_PREFERRED';
+  if (_lastUserPlaybackMode === 'song') return 'ATV_PREFERRED';
+  return null;
+};
 // MV の無い曲。YTM は切り替えに toggle-disabled を付け、MV がある時だけ
 // selected-item-has-video を付ける(実機、未ログインでも同じ)。Immersion では
 // 切り替えを自分の場所へ移して色も付け直しているので、押せないことが見えず、
@@ -1669,13 +1699,19 @@ document.addEventListener('click', (e) => {
   if (!(t && t.closest && t.closest('ytmusic-av-toggle'))) return;
   _userPlaybackModeKey = currentKey;
   _userPlaybackModeUntil = Date.now() + USER_PLAYBACK_MODE_GRACE_MS;
+  if (t.closest('.video-button')) rememberUserPlaybackMode('video');
+  else if (t.closest('.song-button')) rememberUserPlaybackMode('song');
 }, true);
 
+// 曲が変わった時に「曲 / 動画」を設定どおりに寄せる。名前は「曲」へ寄せるだけ
+// だった頃のまま。
 function preferLyricsDefault(targetKey, attempt = 0) {
   if (!targetKey || currentKey !== targetKey) return;
-  // 設定で切れるようにした。以前は曲が変わるたびに必ず「曲」へ寄せていたので、
+  // 設定で選べるようにした。以前は曲が変わるたびに必ず「曲」へ寄せていたので、
   // 「動画」を選んでいても毎曲戻され、動画モードに留まる手段が無かった。
-  if (!config.preferSongMode) return;
+  // ON/OFF にした後も、OFF は YouTube Music 任せで、選んだ方が続くとは限らなかった。
+  const want = wantedPlaybackModeOnTrackChange();
+  if (!want) return;
   if (_userPlaybackModeKey && (Date.now() < _userPlaybackModeUntil
     || playbackModeKeyTitle(_userPlaybackModeKey) === playbackModeKeyTitle(targetKey))) {
     _userPlaybackModeKey = targetKey;
@@ -1692,30 +1728,38 @@ function preferLyricsDefault(targetKey, attempt = 0) {
   }
 
   const mode = switcher.getAttribute("playback-mode");
-  if (mode === "ATV_PREFERRED") return;
-  if (mode !== "OMV_PREFERRED") {
+  if (mode === want) return;
+  if (mode !== "OMV_PREFERRED" && mode !== "ATV_PREFERRED") {
+    retry();
+    return;
+  }
+  // MV の無い曲は曲のまま流す。印(selected-item-has-video)は曲が変わってから
+  // 少し遅れて付くことがあるので、付くまで待つ(押すのは付いてから)
+  if (want === "OMV_PREFERRED" && !switcher.hasAttribute('selected-item-has-video')) {
     retry();
     return;
   }
 
-  const songBtn = switcher.querySelector('.song-button.ytmusic-av-toggle, .song-button');
-  if (!songBtn) {
+  const btn = want === "OMV_PREFERRED"
+    ? switcher.querySelector('.video-button.ytmusic-av-toggle, .video-button')
+    : switcher.querySelector('.song-button.ytmusic-av-toggle, .song-button');
+  if (!btn) {
     retry();
     return;
   }
 
   try {
-    songBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
-    if (typeof songBtn.click === 'function') songBtn.click();
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
+    if (typeof btn.click === 'function') btn.click();
   } catch (e) {
-    console.warn('Failed to switch default playback mode to lyrics', e);
+    console.warn('Failed to switch playback mode on track change', e);
   }
 
   if (attempt < PREFER_SONG_MAX_ATTEMPTS) {
     setTimeout(() => {
       if (currentKey !== targetKey) return;
       const latestMode = switcher.getAttribute("playback-mode");
-      if (latestMode !== "ATV_PREFERRED") {
+      if (latestMode !== want) {
         preferLyricsDefault(targetKey, attempt + 1);
       }
     }, 250);
@@ -2036,9 +2080,12 @@ const thumbVideoId = (src) => {
 const pickArtworkSrc = (sessionSrc) => {
   const mode = document.querySelector('ytmusic-av-toggle')?.getAttribute('playback-mode');
   if (mode !== 'ATV_PREFERRED') return sessionSrc;
+  // ふつうの曲のジャケット(動画のサムネイルではない)なら、比べるまでもない。
+  // 先に見ておくと、曲モードでは動画 ID をページから探さずに済む
   const shownId = thumbVideoId(sessionSrc);
+  if (!shownId) return sessionSrc;
   const currentId = getCurrentVideoId();
-  if (!shownId || !currentId || shownId === currentId) return sessionSrc;
+  if (!currentId || shownId === currentId) return sessionSrc;
   // バーの中だけを見る。PlayerBar.query はバーに無いとページ全体から探すので、
   // ホームや検索結果に並ぶ別の曲のジャケット(img.image)を拾うことがある
   const barSrc = PlayerBar.get()?.querySelector('img.image, ytmusic-track-info img')?.src || '';
@@ -2047,19 +2094,12 @@ const pickArtworkSrc = (sessionSrc) => {
   return sessionSrc;
 };
 
-const getMetadata = () => {
-  // Prefer MediaSession metadata (most accurate)
-  if (navigator.mediaSession?.metadata) {
-    const { title, artist, album, artwork } = navigator.mediaSession.metadata;
-    return {
-      title: (title || '').toString(),
-      artist: (artist || '').toString(),
-      album: (album || '').toString(),
-      src: pickArtworkSrc(Array.isArray(artwork) && artwork.length ? artwork[artwork.length - 1].src : null)
-    };
-  }
+// 曲送りの後、MediaSession がいつまでも前の曲のままの時に、信じるのをやめた
+// MediaSession の「曲名///アーティスト名」。MediaSession が変わるまでは
+// プレイヤーバーの曲名を使う(shouldWaitForSettledMetadata が待ちきれなかった時に置く)。
+let _untrustedSessionKey = null;
 
-  // Fallback: read from player bar
+const readPlayerBarMetadata = () => {
   const tEl = document.querySelector(PLAYER_BAR_TITLE_SELECTOR);
   const aEl = document.querySelector(PLAYER_BAR_BYLINE_SELECTOR);
   if (!(tEl && aEl)) return null;
@@ -2072,6 +2112,35 @@ const getMetadata = () => {
     album: parts[1] || '',
     src: null
   };
+};
+
+const getMetadata = () => {
+  // Prefer MediaSession metadata (most accurate)
+  if (navigator.mediaSession?.metadata) {
+    const { title, artist, album, artwork } = navigator.mediaSession.metadata;
+    if (_untrustedSessionKey !== null) {
+      if (_untrustedSessionKey !== `${title}///${artist}`) {
+        _untrustedSessionKey = null;
+      } else {
+        // 前の曲のままの MediaSession を使うと、前の曲の歌詞を新しい曲に出してしまう
+        const bar = readPlayerBarMetadata();
+        if (bar && bar.title) {
+          const barSrc = PlayerBar.get()?.querySelector('img.image, ytmusic-track-info img')?.src || '';
+          bar.src = /googleusercontent\.com\//.test(barSrc) ? barSrc.replace(/=w\d+-h\d+[^/?#]*$/, '=w544-h544-l90-rj') : (barSrc || null);
+          return bar;
+        }
+      }
+    }
+    return {
+      title: (title || '').toString(),
+      artist: (artist || '').toString(),
+      album: (album || '').toString(),
+      src: pickArtworkSrc(Array.isArray(artwork) && artwork.length ? artwork[artwork.length - 1].src : null)
+    };
+  }
+
+  // Fallback: read from player bar
+  return readPlayerBarMetadata();
 };
 
 
@@ -2904,7 +2973,7 @@ const MOVIE_SEGMENT_EDGE = 0.05;
 const MOVIE_ID_RECHECK_MS = 500;
 let _movieSegState = { at: 0, videoId: null, segments: null };
 const currentMovieSegments = () => {
-  if (typeof YTMSegmentMap === 'undefined' || moviemode !== true) return null;
+  if (typeof YTMSegmentMap === 'undefined' || !isMoviePlaybackNow()) return null;
   const now = performance.now();
   const st = _movieSegState;
   if (now - st.at >= MOVIE_ID_RECHECK_MS || (st.videoId && st.segments === undefined)) {
@@ -2938,8 +3007,30 @@ const movieToSongTime = (tv, segs) => {
 // 音源の時刻の歌詞は上の対応表で MV の時刻に直して出すので、表がある時だけ寄せる
 // (表が無いと音源の時刻のまま MV に当たってずれる)。返すのは { videoId, title, durationSec }。
 const MOVIE_SONG_WAIT_MS = 1500;
-const isMoviePlaybackNow = () => moviemode === true
-  || document.querySelector('ytmusic-av-toggle')?.getAttribute('playback-mode') === 'OMV_PREFERRED';
+// 曲 / 動画の切り替え(ytmusic-av-toggle)の playback-mode。
+// isMoviePlaybackNow は歌詞を塗るたび(1 秒 60 回)に呼ばれる。そのたびに
+// document.querySelector でページ全体から探していたので、要素 4,400 個のページで
+// 1 回 32µs = 約 2 ms/秒、塗りの JS 全体の 3 割ほどがこれだった(実機。ホームなど
+// 要素の多いページを裏に持っているともっと掛かる)。要素は覚えておき、探し直すのは
+// AV_TOGGLE_RECHECK_MS ごと(YTM が作り直した時のため)。属性は毎回読むので、
+// 曲 / 動画を切り替えたことにはその場で気づく。
+const AV_TOGGLE_RECHECK_MS = 500;
+function readAvToggleMode() {
+  const st = readAvToggleMode;
+  const now = performance.now();
+  if (now - (st.at ?? -Infinity) >= AV_TOGGLE_RECHECK_MS || (st.el && !st.el.isConnected)) {
+    st.at = now;
+    st.el = document.querySelector('ytmusic-av-toggle');
+  }
+  return st.el ? st.el.getAttribute('playback-mode') : null;
+}
+function isMoviePlaybackNow() {
+  // The Immersion movie observer is intentionally absent while Discord alone follows playback.
+  const mode = readAvToggleMode();
+  if (mode === 'OMV_PREFERRED') return true;
+  if (mode === 'ATV_PREFERRED') return false;
+  return moviemode === true;
+}
 const resolveMovieLookupSong = async (videoId) => {
   if (!videoId || typeof YTMSegmentMap === 'undefined' || !YTMSegmentMap.song || !isMoviePlaybackNow()) return null;
   const song = await Promise.race([
@@ -2976,6 +3067,24 @@ const applyMovieTime = (tv, v) => {
   return m.time;
 };
 
+// 曲が変わるのを見届けた時刻(performance.now)。0 なら見張らない。
+// 変わってすぐの数秒は、曲内の時刻が「変わってからの経過」より大きく進んでいる
+// はずがない。そういう時刻は前の曲のもの(動画がまだ前の曲の終わりを指している等)
+// なので、曲の頭として扱う。そのまま新しい歌詞を光らせると最後の行が選ばれ、歌詞が
+// 一番下まで飛んだ(自動で次の曲に移った時、報告)。シークしたら見張りをやめる。
+let _trackStartGuardAt = 0;
+const TRACK_START_GUARD_SEC = 8;
+const TRACK_START_SLACK_SEC = 4;
+const isImplausibleTrackStartTime = (t, rate) => {
+  if (!_trackStartGuardAt) return false;
+  const elapsed = (performance.now() - _trackStartGuardAt) / 1000;
+  if (elapsed > TRACK_START_GUARD_SEC) {
+    _trackStartGuardAt = 0;
+    return false;
+  }
+  return t > elapsed * rate + TRACK_START_SLACK_SEC;
+};
+
 const getCurrentPlaybackTimeSec = () => {
   const v = document.querySelector('video');
   if (!v || typeof v.currentTime !== 'number' || Number.isNaN(v.currentTime)) return null;
@@ -2987,6 +3096,8 @@ const getCurrentPlaybackTimeSec = () => {
   if (typeof duration === 'number' && duration > 0) {
     t = Math.min(t, duration);
   }
+  // 曲が変わってすぐの、前の曲の時刻(rAF ループと同じ扱い)
+  if (isImplausibleTrackStartTime(t, v.playbackRate > 0 ? v.playbackRate : 1)) return 0;
   return t;
 };
 
@@ -3124,7 +3235,9 @@ const SETTINGS_STORAGE_KEYS = [
   'ytm_keep_past_lyrics',
   'ytm_lyric_stagger',
   'ytm_fade_past_lyrics',
-  'ytm_prefer_song_mode',
+  'ytm_prefer_song_mode', // 以前の ON/OFF(ytm_track_change_mode の前身)。残っている値をリセットで消す
+  'ytm_track_change_mode',
+  'ytm_last_playback_mode',
   'ytm_level_volume',
   'ytm_video_quality',
   'ytm_movie_lyrics',
@@ -3149,8 +3262,12 @@ const SETTINGS_STORAGE_KEYS = [
   'ytm_disabled_lyric_sources',
   'ytm_queue_pinned',
   'ytm_pip_auto_open',
+  'ytm_discord_enabled',
   'ytm_bar_autohide',
+  'ytm_auto_continue',
   'ytm_korean_ruby',
+  'ytm_korean_pronunciation',
+  'ytm_korean_pronunciation_size',
 ];
 const MEANING_PINNED_SONGS_KEY = 'ytm_meaning_pinned_songs';
 let meaningPinnedSongs = new Set();
@@ -4863,6 +4980,7 @@ const paintLyricWordRow = (row, t, rate = 1) => {
   // 塗り。語ごとに書くが、値が変わるのは先端がいる語だけ(writeLyricWordSweep)
   const sweep = lyricSweepAt(row, t);
   for (let i = 0; i < spans.length; i++) writeLyricWordSweep(spans[i], sweep);
+  if (typeof KoreanPronunciation !== 'undefined' && !KoreanPronunciation.paintTimed(row, t, spans) && row._sweepEnd > 0) KoreanPronunciation.paint(row, sweep / row._sweepEnd);
 
   // 光は位置を動かさないので丸めの問題が無い。濃さ(opacity)を毎フレーム書く。
   // 合成側のアニメーションにはしない: 動画モードでは合成側で動くものがあると
@@ -5617,6 +5735,77 @@ const getCurrentPlaybackSeconds = () => {
   return null;
 };
 
+// Discord follows the media clock even while background tabs stop painting rows.
+// null means timed lyrics are unavailable; an empty string is an intentional gap.
+const getCurrentPlaybackLyricText = () => {
+  const meta = getMetadata();
+  if (!meta) return null;
+  if (`${meta.title}///${meta.artist}` !== currentKey) return '';
+  if (
+    typeof currentLyricsVideoId !== 'undefined' && currentLyricsVideoId &&
+    typeof getCurrentVideoId === 'function' && getCurrentVideoId() !== currentLyricsVideoId
+  ) return '';
+
+  const time = getCurrentPlaybackTimeSec();
+  if (!Number.isFinite(time)) return null;
+  const cleanText = value => String(value || '').replace(/\s+/g, ' ').trim();
+  if (config.useAnimatedCaptions && Array.isArray(animatedCaptionData?.events)) {
+    const texts = getActiveTimedTextEvents(animatedCaptionData.events, time * 1000)
+      .map(event => cleanText(event.text))
+      .filter(Boolean);
+    return [...new Set(texts)].join(' / ');
+  }
+  if (!hasTimestamp || !Array.isArray(lyricsData) || !lyricsData.length) return null;
+
+  let primaryIndex = -1;
+  for (let i = 0; i < lyricsData.length; i++) {
+    if (!Number.isFinite(lyricsData[i]?.time)) continue;
+    if (lyricsData[i].time > time) break;
+    primaryIndex = i;
+  }
+  const active = new Set();
+  const hasRange = line => Number.isFinite(line?._dynamicRenderStartSec) &&
+    Number.isFinite(line?._dynamicRenderEndSec);
+  if (primaryIndex >= 0) {
+    const primary = lyricsData[primaryIndex];
+    if (!hasRange(primary) || isLineDynamicallyActiveAtTime(primary, time)) {
+      active.add(primaryIndex);
+      lyricsData.forEach((line, index) => {
+        if (isSameTimestamp(line?.time, primary.time) &&
+          (!hasRange(line) || isLineDynamicallyActiveAtTime(line, time))) active.add(index);
+      });
+      const previous = lyricsData[primaryIndex - 1];
+      if (active.size === 1 && previous && !hasRange(previous) &&
+        primary.time - previous.time > 0 && primary.time - previous.time <= 1 &&
+        !(primary.duetSide && previous.duetSide && primary.duetSide !== previous.duetSide)) {
+        const previousText = normalizeLyricCompareTextStrict(previous.text);
+        const primaryText = normalizeLyricCompareTextStrict(primary.text);
+        if (previousText && primaryText && scoreLyricTextMatch(previousText, primaryText) < 100) {
+          active.add(primaryIndex - 1);
+        }
+      }
+    }
+  }
+  lyricsData.forEach((line, index) => {
+    if (isLineDynamicallyActiveAtTime(line, time)) active.add(index);
+  });
+  const indices = [...active].sort((a, b) => a - b);
+  const duplicateTolerance = Array.isArray(dynamicLines) && dynamicLines.length
+    ? 5 : DUET_DUPLICATE_TOLERANCE;
+  const texts = indices.filter(index => {
+    const line = lyricsData[index];
+    if (line.duetSide !== 'right') return true;
+    const text = normalizeLyricCompareTextStrict(line.text);
+    return !indices.some(other => {
+      const left = lyricsData[other];
+      return left.duetSide === 'left' &&
+        isSameTimestamp(left.time, line.time, duplicateTolerance) && text &&
+        scoreLyricTextMatch(normalizeLyricCompareTextStrict(left.text), text) >= 100;
+    });
+  }).map(index => cleanText(lyricsData[index].text || lyricsData[index].rawLine)).filter(Boolean);
+  return [...new Set(texts)].join(' / ');
+};
+
 const getCurrentRenderedLyricText = () => {
   if (lastActiveIndex >= 0 && Array.isArray(lyricsData) && lyricsData[lastActiveIndex]) {
     const line = lyricsData[lastActiveIndex];
@@ -5629,6 +5818,11 @@ const getCurrentRenderedLyricText = () => {
   } catch (e) {
     return '';
   }
+};
+
+globalThis.YTMImmersionDiscordLyrics = {
+  getCurrentPlaybackLyricText,
+  refreshPlayback: refreshDiscordPlayback,
 };
 
 const getCurrentRenderedLyricIndex = () => {
@@ -6577,6 +6771,7 @@ async function initSettings() {
   await restoreLyricEffectsPreferences();
   applyLyricEffectsSettings();
   await restorePipPreferences();
+  config.discordEnabled = (await storage.get('ytm_discord_enabled')) === true;
 
   // ★スライダー初期値反映
   const weightStored = await storage.get('ytm_lyric_weight');
@@ -6617,6 +6812,10 @@ async function initSettings() {
 function isInsideSettingsUi(target) {
   if (!target || !ui.settings) return false;
   if (ui.settings.contains(target)) return true;
+  const discordDialog = document.getElementById('ytm-discord-auth-dialog');
+  if (discordDialog && discordDialog.contains(target)) return true;
+  const discordTestDialog = document.getElementById('ytm-discord-test-dialog');
+  if (discordTestDialog && discordTestDialog.contains(target)) return true;
   const etcMenu = document.getElementById('ui-lang-etc-menu');
   return !!(etcMenu && etcMenu.contains(target));
 }
@@ -6637,7 +6836,7 @@ function isInsideSettingsUi(target) {
 // 今の曲へ反映する(以前は親の「保存」を押した時だけ取り直していた)。
 //
 // 保存前に書き換わる config の項目。閉じた時にここへ戻す。
-const SETTINGS_LIVE_KEYS = ['uiScale', 'lyricWeight', 'bgBrightness', 'mainLang', 'subLang', 'lyricSourceMode', 'uiLang'];
+const SETTINGS_LIVE_KEYS = ['uiScale', 'lyricWeight', 'bgBrightness', 'mainLang', 'subLang', 'lyricSourceMode', 'uiLang', 'trackChangePlaybackMode'];
 let settingsSession = null;
 
 // 自動保存。設定を変えたら少し待って保存する(続けて動かした時は 1 回にまとめる)。
@@ -6646,8 +6845,10 @@ const SETTINGS_AUTOSAVE_MS = 300;
 let settingsAutosaveTimer = null;
 let settingsCommitInFlight = null;
 let settingsCommitAgain = false;
+let settingsResetInProgress = false;
 function runSettingsAutosave() {
   settingsAutosaveTimer = null;
+  if (settingsResetInProgress) return;
   const commit = ui.settings && ui.settings._commitSettings;
   if (!commit || !settingsSession) return;
   if (settingsCommitInFlight) { settingsCommitAgain = true; return; }
@@ -6659,6 +6860,7 @@ function runSettingsAutosave() {
     });
 }
 function scheduleSettingsAutosave() {
+  if (settingsResetInProgress) return;
   clearTimeout(settingsAutosaveTimer);
   settingsAutosaveTimer = setTimeout(runSettingsAutosave, SETTINGS_AUTOSAVE_MS);
 }
@@ -6692,6 +6894,7 @@ async function openSettings() {
 }
 
 function closeSettings({ saved = false } = {}) {
+  if (settingsResetInProgress) return;
   if (!ui.settings || !ui.settings.classList.contains('active')) return;
   // 変えた直後(自動保存の待ち)や保存の途中に閉じられたら、捨てずに保存してから閉じる
   const commit = ui.settings._commitSettings;
@@ -6701,7 +6904,10 @@ function closeSettings({ saved = false } = {}) {
       clearTimeout(settingsAutosaveTimer);
       settingsAutosaveTimer = null;
     }
-    const finish = () => (pending ? commit({ close: true }) : closeSettings({ saved: true }));
+    const finish = () => {
+      if (settingsResetInProgress) return;
+      return pending ? commit({ close: true }) : closeSettings({ saved: true });
+    };
     if (settingsCommitInFlight) {
       settingsCommitInFlight.then(finish);
       return;
@@ -6997,6 +7203,217 @@ function updateLyricMotionSettingsState() {
   if (staggerToggle) staggerToggle.disabled = !!lowCpuToggle?.checked;
 }
 
+// Diagnose only facts supplied by the authenticated API or the current player.
+// A missing token alone cannot tell us whether an LRCHub account exists.
+function buildDiscordConnectionReport(result, local = {}) {
+  const diagnostics = result?.diagnostics || {};
+  const code = result?.error;
+  const enabled = (typeof local.enabled === 'boolean' ? local.enabled : true) &&
+    diagnostics.enabled !== false && code !== 'DISABLED' && code !== 'NO_ENABLE';
+  const hasToken = typeof diagnostics.has_token === 'boolean' ? diagnostics.has_token
+    : code === 'NO_TOKEN' ? false : result?.ok ? true : null;
+  const invalidToken = code === 'HTTP_401' || result?.status === 401;
+  const forbidden = code === 'HTTP_403' || result?.status === 403;
+  const online = result?.ok === true;
+  const social = result?.social || {};
+  const worker = social.worker || {};
+  const authorizationProblem = social.available !== false && (
+    social.connected === false || (social.connected !== true && worker.state === 'authorization_required')
+  );
+  const serverProblem = social.available === false || worker.configured === false || worker.running === false ||
+    (Number(result?.status) >= 500);
+  const playback = local.playback || (result?.playback?.has_track
+    ? result.playback.is_playing ? 'playing' : 'paused' : diagnostics.local_playback || 'none');
+  const active = result?.active === true && result?.stale !== true;
+  const reflected = online && active && !serverProblem && !authorizationProblem && worker.state === 'updated';
+  let state = 'received';
+  let level = 'warning';
+  let titleKey = 'settings_discord_status_received';
+  let descriptionKey = 'settings_discord_test_received_help';
+  let action = 'retry';
+  const use = (nextState, title, description, nextAction = 'retry', nextLevel = 'warning') => {
+    state = nextState; titleKey = title; descriptionKey = description; action = nextAction; level = nextLevel;
+  };
+  if (!enabled || code === 'DISABLED' || code === 'NO_ENABLE') {
+    use('off', 'settings_discord_status_off', 'settings_discord_test_off_help', 'enable');
+  } else if (hasToken === false || code === 'NO_TOKEN') {
+    use('token', 'settings_discord_status_token', 'settings_discord_test_token_help', 'token');
+  } else if (invalidToken) {
+    use('token_invalid', 'settings_discord_test_invalid_token', 'settings_discord_test_invalid_help', 'token', 'error');
+  } else if (forbidden) {
+    use('access_denied', 'settings_discord_test_access_denied', 'settings_discord_test_access_help', 'mypage', 'error');
+  } else if (serverProblem) {
+    use('server', 'settings_discord_test_server', 'settings_discord_test_server_help', 'retry', 'error');
+  } else if (!online) {
+    use('network', 'settings_discord_status_failed', 'settings_discord_test_network_help', 'retry', 'error');
+  } else if (authorizationProblem) {
+    use('authorization', 'settings_discord_auth_title', 'settings_discord_test_auth_help', 'mypage');
+  } else if (['error', 'authorization_error', 'token_expired'].includes(worker.state)) {
+    use('reflection_error', 'settings_discord_status_reflection_error', 'settings_discord_test_reflection_help', 'mypage', 'error');
+  } else if (result.stale === true) {
+    use('stale', 'settings_discord_test_stale', 'settings_discord_test_stale_help');
+  } else if (!active && playback === 'ad') {
+    use('ad', 'settings_discord_test_ad', 'settings_discord_test_ad_help', 'play');
+  } else if (!active && playback === 'playing') {
+    const captureHelp = {
+      metadata_unavailable: 'settings_discord_test_metadata_help',
+      track_id_unavailable: 'settings_discord_test_track_id_help',
+      metadata_settling: 'settings_discord_test_settling_help',
+      collector_error: 'settings_discord_test_collector_help',
+      waiting_retry: 'settings_discord_test_retrying_help',
+      relay_error: 'settings_discord_test_retrying_help',
+      publishing: 'settings_discord_test_publishing_help',
+    };
+    use('not_received', 'settings_discord_test_not_received',
+      Object.hasOwn(captureHelp, local.collector?.stage) ? captureHelp[local.collector.stage] : 'settings_discord_test_stale_help');
+  } else if (!active && playback !== 'paused') {
+    use('no_playback', 'settings_discord_status_waiting', 'settings_discord_test_play_help', 'play');
+  } else if (playback === 'paused') {
+    use('paused', 'settings_discord_test_paused', 'settings_discord_test_paused_help', 'play');
+  } else if (reflected) {
+    use('updated', 'settings_discord_status_updated', 'settings_discord_test_updated_help', 'retry', 'success');
+  }
+  const check = (labelKey, checkState, detailKey) => ({ labelKey, state: checkState, detailKey });
+  const notChecked = 'settings_discord_test_unknown';
+  const ok = 'settings_discord_test_ok';
+  const checks = [
+    check('settings_discord_test_feature', enabled ? 'pass' : 'fail', enabled ? ok : 'settings_discord_status_off'),
+    check('settings_discord_test_token', hasToken === false || invalidToken ? 'fail' : online ? 'pass' : 'unknown',
+      hasToken === false ? 'settings_discord_status_token' : invalidToken ? 'settings_discord_test_invalid_token'
+        : online ? ok : hasToken ? 'settings_discord_test_token_stored' : notChecked),
+    check('settings_discord_test_server_label', online && social.available !== false ? 'pass' : !enabled || hasToken === false ? 'unknown' : 'fail',
+      online && social.available !== false ? ok : !enabled || hasToken === false ? notChecked
+        : serverProblem ? 'settings_discord_test_server' : 'settings_discord_status_failed'),
+    check('settings_discord_test_authorization', authorizationProblem ? 'fail' : social.available !== false && social.connected === true ? 'pass' : 'unknown',
+      authorizationProblem ? 'settings_discord_test_auth_help' : social.available !== false && social.connected === true ? ok : notChecked),
+    check('settings_discord_test_playback', active ? 'pass' : online ? 'wait' : 'unknown',
+      active ? ok : online ? playback === 'paused' ? 'settings_discord_test_paused' : 'settings_discord_status_waiting' : notChecked),
+    check('settings_discord_test_reflection', reflected ? 'pass' : authorizationProblem || ['error', 'authorization_error', 'token_expired'].includes(worker.state) || serverProblem ? 'fail' : online ? 'wait' : 'unknown',
+      reflected ? ok : serverProblem ? 'settings_discord_test_server' : authorizationProblem ? 'settings_discord_auth_title'
+        : ['error', 'authorization_error', 'token_expired'].includes(worker.state) ? 'settings_discord_status_reflection_error' : online ? 'settings_discord_test_pending' : notChecked),
+  ];
+  return { state, level, titleKey, descriptionKey, action, checks };
+}
+
+function readDiscordTestPlayback() {
+  try {
+    if ((typeof isAdPlayingNow === 'function' && isAdPlayingNow()) || document.querySelector('.ad-interrupting, .ad-showing')) return 'ad';
+    const media = document.querySelector('video.video-stream') || document.querySelector('video');
+    if (!media || media.ended || media.readyState === 0) return 'none';
+    return media.paused ? 'paused' : 'playing';
+  } catch (_) { return 'none'; }
+}
+
+function readDiscordCollectorDiagnostics() {
+  try {
+    const read = globalThis.YTMImmersionNowPlaying?.getDiagnostics;
+    if (typeof read !== 'function') return {};
+    const value = read();
+    return typeof value?.stage === 'string' ? { stage: value.stage } : {};
+  } catch (_) { return {}; }
+}
+
+function showDiscordConnectionTestPopup() {
+  document.getElementById('ytm-discord-test-dialog')?.remove();
+  const dialog = createEl('dialog', 'ytm-discord-test-dialog', 'ytm-discord-test-dialog', `
+    <h3 id="ytm-discord-test-title">${escapeHtml(t('settings_discord_test_title'))}</h3>
+    <div class="ytm-discord-test-content" role="status" aria-live="polite"><p>${escapeHtml(t('settings_discord_status_checking'))}</p></div>
+    <div class="ytm-discord-test-footer"><button type="button" class="settings-action-btn btn-neutral" data-discord-test-close>${escapeHtml(t('settings_close'))}</button></div>
+  `);
+  dialog.setAttribute('aria-labelledby', 'ytm-discord-test-title');
+  dialog.addEventListener('keydown', (event) => { if (event.key === 'Escape') event.stopPropagation(); });
+  dialog.addEventListener('click', (event) => event.stopPropagation());
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.querySelector('[data-discord-test-close]').addEventListener('click', () => dialog.close());
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+function renderDiscordConnectionReport(dialog, report, onRetry) {
+  const marks = { pass: '✓', fail: '!', wait: '…', unknown: '—' };
+  const actionLabel = report.action === 'enable' ? 'settings_discord_test_enable'
+    : report.action === 'token' ? 'settings_discord_token' : report.action === 'mypage' ? 'settings_discord_mypage' : 'settings_discord_test_retry';
+  const primaryAction = report.action === 'mypage'
+    ? `<a class="settings-action-btn btn-neutral" href="https://lrchub.coreone.work/mypage" target="_blank" rel="noopener noreferrer">${escapeHtml(t(actionLabel))}</a>`
+    : `<button type="button" class="settings-action-btn btn-neutral" data-discord-test-action="${report.action}">${escapeHtml(t(actionLabel))}</button>`;
+  const accountLink = report.action === 'token'
+    ? `<a class="settings-action-btn btn-neutral" href="https://lrchub.coreone.work/mypage" target="_blank" rel="noopener noreferrer">${escapeHtml(t('settings_discord_setup_account_link'))}</a>` : '';
+  dialog.querySelector('.ytm-discord-test-content').innerHTML = `
+    <div class="ytm-discord-test-summary" data-level="${report.level}"><h4>${escapeHtml(t(report.titleKey))}</h4><p>${escapeHtml(t(report.descriptionKey))}</p></div>
+    <div class="ytm-discord-test-actions">${primaryAction}${accountLink}</div>
+    <ul class="ytm-discord-test-checks">${report.checks.map(item => `
+      <li class="ytm-discord-test-check" data-state="${item.state}"><span class="ytm-discord-test-badge" aria-hidden="true">${marks[item.state]}</span><div><strong class="ytm-discord-test-label">${escapeHtml(t(item.labelKey))}</strong><span class="ytm-discord-test-detail">${escapeHtml(t(item.detailKey))}</span></div></li>
+    `).join('')}</ul>
+    <p class="ytm-discord-test-note">${escapeHtml(t('settings_discord_test_manual_note'))}</p>
+  `;
+  const action = dialog.querySelector('[data-discord-test-action]');
+  action?.addEventListener('click', () => {
+    if (report.action === 'token') {
+      dialog.close();
+      if (typeof CloudSync !== 'undefined' && CloudSync.openPanel) CloudSync.openPanel();
+    } else if (report.action === 'enable') {
+      dialog.close();
+      const toggle = document.getElementById('discord-enabled-toggle');
+      if (toggle) { toggle.checked = true; toggle.dispatchEvent(new Event('change', { bubbles: true })); }
+    } else {
+      onRetry();
+    }
+  });
+}
+
+let discordTestRun = 0;
+async function checkDiscordConnection(button, statusEl) {
+  const run = ++discordTestRun;
+  const dialog = showDiscordConnectionTestPopup();
+  button.disabled = true;
+  if (statusEl) statusEl.textContent = t('settings_discord_status_checking');
+  let result;
+  let timer;
+  try {
+    // Testing immediately after enabling must use the saved preference, even
+    // when the settings' 300 ms autosave debounce has not run yet.
+    if (settingsAutosaveTimer !== null) {
+      clearTimeout(settingsAutosaveTimer);
+      runSettingsAutosave();
+    }
+    while (settingsCommitInFlight) await settingsCommitInFlight;
+    result = await Promise.race([
+      safeRuntimeSendMessage({ type: 'NOW_PLAYING_STATUS' }),
+      new Promise(resolve => { timer = setTimeout(() => resolve({ ok: false, error: 'TIMEOUT' }), 20000); })
+    ]);
+  } catch (_) { result = { ok: false }; }
+  finally { clearTimeout(timer); }
+  if (run !== discordTestRun) return;
+  const enabled = document.getElementById('discord-enabled-toggle')?.checked === true;
+  const report = buildDiscordConnectionReport(result, {
+    enabled, playback: readDiscordTestPlayback(), collector: readDiscordCollectorDiagnostics(),
+  });
+  if (statusEl) statusEl.textContent = t(report.titleKey);
+  if (dialog.isConnected) renderDiscordConnectionReport(dialog, report, () => { void checkDiscordConnection(button, statusEl); });
+  button.disabled = false;
+}
+
+// 有効化した本人だけに、サーバー側で必要な追加認可を案内する。
+// マイページの URL に復活の呪文を載せない。
+function showDiscordAuthorizationPopup() {
+  const previous = document.getElementById('ytm-discord-auth-dialog');
+  if (previous) previous.remove();
+  const dialog = createEl('dialog', 'ytm-discord-auth-dialog', 'ytm-discord-auth-dialog', `
+    <h3 id="ytm-discord-auth-title">${escapeHtml(t('settings_discord_auth_title'))}</h3>
+    <p>${escapeHtml(t('settings_discord_auth_desc'))}</p>
+    <p><a href="https://lrchub.coreone.work/mypage" target="_blank" rel="noopener noreferrer">${escapeHtml(t('settings_discord_auth_link'))}</a></p>
+    <p class="ytm-discord-auth-note">${escapeHtml(t('settings_discord_activity_note'))}</p>
+    <button type="button" class="settings-action-btn btn-neutral">${escapeHtml(t('settings_close'))}</button>
+  `);
+  dialog.setAttribute('aria-labelledby', 'ytm-discord-auth-title');
+  dialog.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') ev.stopPropagation(); });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.querySelector('button').addEventListener('click', () => dialog.close());
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
 function renderSettingsPanel() {
   if (!ui.settings) return;
 
@@ -7050,6 +7467,9 @@ function renderSettingsPanel() {
         <button class="settings-tab-btn" data-tab="translation">
           ${ICONS.trans}<span>${t('settings_tab_translation')}</span>
         </button>
+        <button class="settings-tab-btn" data-tab="integrations">
+          ${ICONS.discord}<span>${t('settings_tab_integrations')}</span>
+        </button>
         <button class="settings-tab-btn" data-tab="data">
           ${ICONS.data}<span>${escapeHtml(t('settings_tab_data'))}</span>
         </button>
@@ -7102,6 +7522,13 @@ function renderSettingsPanel() {
                   <span class="setting-desc" id="bar-autohide-desc">${t('settings_bar_autohide_desc')}</span>
                 </span>
                 <input type="checkbox" id="bar-autohide-toggle" aria-describedby="bar-autohide-desc">
+              </label>
+              <label class="setting-row toggle-label">
+                <span>
+                  <span class="setting-name">${t('settings_auto_continue')}</span>
+                  <span class="setting-desc" id="auto-continue-desc">${t('settings_auto_continue_desc')}</span>
+                </span>
+                <input type="checkbox" id="auto-continue-toggle" aria-describedby="auto-continue-desc">
               </label>
             </div>
           </div>
@@ -7188,6 +7615,17 @@ function renderSettingsPanel() {
             <div class="settings-group-card">
               <label class="setting-row toggle-label">
                 <span>
+                  <span class="setting-name">${t('settings_korean_pronunciation')}</span>
+                  <span class="setting-desc" id="korean-pronunciation-desc">${t('settings_korean_pronunciation_desc')}</span>
+                </span>
+                <input type="checkbox" id="korean-pronunciation-toggle" aria-describedby="korean-pronunciation-desc">
+              </label>
+              <div class="setting-row stacked">
+                <div class="setting-row-top"><label class="setting-name" for="korean-pronunciation-size">${t('settings_korean_pronunciation_size')}</label><span class="setting-value-badge" id="korean-pronunciation-size-val">${(typeof KoreanPronunciation !== 'undefined' ? KoreanPronunciation.getSize() : 20) + 'px'}</span></div>
+                <input type="range" id="korean-pronunciation-size" min="14" max="36" step="1" value="${typeof KoreanPronunciation !== 'undefined' ? KoreanPronunciation.getSize() : 20}">
+              </div>
+              <label class="setting-row toggle-label">
+                <span>
                   <span class="setting-name">${t('settings_korean_ruby')}</span>
                   <span class="setting-desc" id="korean-ruby-desc">${t('settings_korean_ruby_desc')}</span>
                 </span>
@@ -7199,10 +7637,15 @@ function renderSettingsPanel() {
           <div class="settings-panel" id="panel-video">
             <div class="settings-section-title">${t('settings_sec_movie')}</div>
             <div class="settings-group-card">
-              <label class="setting-row toggle-label">
-                <span class="setting-name">${t('settings_prefer_song_mode')}</span>
-                <input type="checkbox" id="prefer-song-mode-toggle">
-              </label>
+              <div class="setting-row stacked">
+                <span class="setting-name">${t('settings_track_change_mode')}</span>
+                <span class="setting-desc">${t('settings_track_change_mode_desc')}</span>
+                <div class="ytm-lang-group" id="track-change-mode-group">
+                  <button class="ytm-lang-pill" data-value="song">${t('settings_track_change_song')}</button>
+                  <button class="ytm-lang-pill" data-value="keep">${t('settings_track_change_keep')}</button>
+                  <button class="ytm-lang-pill" data-value="ytm">${t('settings_track_change_ytm')}</button>
+                </div>
+              </div>
               <label class="setting-row toggle-label">
                 <span class="setting-name">${t('settings_level_volume')}</span>
                 <input type="checkbox" id="level-volume-toggle">
@@ -7315,6 +7758,61 @@ function renderSettingsPanel() {
 
           </div>
 
+          <div class="settings-panel" id="panel-integrations">
+            <div class="settings-section-title">${t('settings_sec_discord')}</div>
+            <div class="settings-group-card">
+              <label class="setting-row">
+                <span class="setting-info">
+                  <span class="setting-name">${t('settings_discord_enabled')}</span>
+                  <span class="setting-desc" id="discord-enabled-desc">${t('settings_discord_desc')}</span>
+                </span>
+                <input type="checkbox" id="discord-enabled-toggle" aria-describedby="discord-enabled-desc">
+              </label>
+              <div class="setting-row action-row">
+                <div class="setting-info">
+                  <span class="setting-name">${t('settings_discord_connection')}</span>
+                  <span class="setting-desc">${t('settings_discord_test_desc')}</span>
+                  <span class="setting-desc" id="discord-connection-status" role="status" aria-live="polite">${t(config.discordEnabled ? 'settings_discord_status_unchecked' : 'settings_discord_status_off')}</span>
+                </div>
+                <button type="button" id="discord-status-btn" class="settings-action-btn btn-neutral">${t('settings_discord_check')}</button>
+              </div>
+            </div>
+            <div class="settings-section-title">${t('settings_discord_setup_title')}</div>
+            <div class="settings-group-card ytm-discord-setup-card">
+              <p class="ytm-discord-setup-intro">${t('settings_discord_setup_desc')}</p>
+              <ol class="ytm-discord-setup-steps">
+                <li>
+                  <div class="ytm-discord-setup-step-copy">
+                    <span class="setting-name">${t('settings_discord_setup_account')}</span>
+                    <span class="setting-desc">${t('settings_discord_setup_account_desc')}</span>
+                  </div>
+                  <a class="settings-action-btn btn-neutral" href="https://lrchub.coreone.work/mypage" target="_blank" rel="noopener noreferrer">${t('settings_discord_setup_account_link')}</a>
+                </li>
+                <li>
+                  <div class="ytm-discord-setup-step-copy">
+                    <span class="setting-name">${t('settings_discord_setup_authorize')}</span>
+                    <span class="setting-desc">${t('settings_discord_setup_authorize_desc')}</span>
+                  </div>
+                  <a class="settings-action-btn btn-neutral" href="https://lrchub.coreone.work/mypage" target="_blank" rel="noopener noreferrer">${t('settings_discord_setup_authorize_link')}</a>
+                </li>
+                <li>
+                  <div class="ytm-discord-setup-step-copy">
+                    <span class="setting-name">${t('settings_discord_setup_token')}</span>
+                    <span class="setting-desc">${t('settings_discord_setup_token_desc')}</span>
+                  </div>
+                  <button type="button" id="discord-token-btn" class="settings-action-btn btn-neutral">${t('settings_discord_token')}</button>
+                </li>
+                <li>
+                  <div class="ytm-discord-setup-step-copy">
+                    <span class="setting-name">${t('settings_discord_setup_play')}</span>
+                    <span class="setting-desc">${t('settings_discord_setup_play_desc')}</span>
+                  </div>
+                </li>
+              </ol>
+              <p class="ytm-discord-setup-note">${t('settings_discord_activity_note')}</p>
+            </div>
+          </div>
+
           <div class="settings-panel" id="panel-data">
             <div class="settings-section-title">${t('settings_sec_data')}</div>
             <div class="settings-group-card">
@@ -7411,21 +7909,37 @@ function renderSettingsPanel() {
   document.getElementById('left-align-toggle').checked = !!config.leftAlignInfo;
   const barAutoHideToggle = document.getElementById('bar-autohide-toggle');
   if (barAutoHideToggle) barAutoHideToggle.checked = typeof BarAutoHide !== 'undefined' && BarAutoHide.isEnabled();
+  const autoContinueToggle = document.getElementById('auto-continue-toggle');
+  if (autoContinueToggle) autoContinueToggle.checked = typeof AutoContinue !== 'undefined' && AutoContinue.isEnabled();
   document.getElementById('lyric-stagger-toggle').checked = config.lyricStagger !== false;
   document.getElementById('fade-past-lyrics-toggle').checked = !!config.fadePastLyrics;
-  document.getElementById('prefer-song-mode-toggle').checked = !!config.preferSongMode;
   document.getElementById('level-volume-toggle').checked = config.levelVolume !== false;
   document.getElementById('movie-lyrics-toggle').checked = config.movieLyrics !== false;
   document.getElementById('movie-skip-toggle').checked = !!config.movieSkipScenes;
   document.getElementById('apple-bg-toggle').checked = !!config.appleBg;
   document.getElementById('low-cpu-toggle').checked = !!config.lowCpuMode;
   document.getElementById('apple-sync-toggle').checked = !!config.appleSyncStyle;
+  const koreanPronunciationToggle = document.getElementById('korean-pronunciation-toggle');
+  if (koreanPronunciationToggle) koreanPronunciationToggle.checked = typeof KoreanPronunciation !== 'undefined' && KoreanPronunciation.isEnabled();
   const koreanRubyToggle = document.getElementById('korean-ruby-toggle');
   if (koreanRubyToggle) koreanRubyToggle.checked = typeof KoreanRuby !== 'undefined' && KoreanRuby.isEnabled();
   document.getElementById('animated-caption-toggle').checked = !!config.useAnimatedCaptions;
   document.getElementById('singer-colors-toggle').checked = !!config.useSingerColors;
   document.getElementById('meaning-always-toggle').checked = !!config.alwaysShowMeaning;
   document.getElementById('pip-auto-open-toggle').checked = !!config.pipAutoOpen;
+  const discordToggle = document.getElementById('discord-enabled-toggle');
+  discordToggle.checked = !!config.discordEnabled;
+  discordToggle.addEventListener('change', () => {
+    if (discordToggle.checked) showDiscordAuthorizationPopup();
+    document.getElementById('discord-connection-status').textContent = t(discordToggle.checked ? 'settings_discord_status_unchecked' : 'settings_discord_status_off');
+  });
+  const discordStatusButton = document.getElementById('discord-status-btn');
+  discordStatusButton.addEventListener('click', () => {
+    void checkDiscordConnection(discordStatusButton, document.getElementById('discord-connection-status'));
+  });
+  document.getElementById('discord-token-btn').addEventListener('click', () => {
+    if (typeof CloudSync !== 'undefined' && CloudSync.openPanel) CloudSync.openPanel();
+  });
 
   document.getElementById('sync-offset-input').valueAsNumber = config.syncOffset || 0;
   document.getElementById('sync-offset-save-toggle').checked = config.saveSyncOffset;
@@ -7447,6 +7961,12 @@ function renderSettingsPanel() {
   updateSliderFill(wSlider);
   updateSliderFill(bSlider);
   updateSliderFill(sSlider);
+  const pronunciationSizeSlider = document.getElementById('korean-pronunciation-size');
+  updateSliderFill(pronunciationSizeSlider);
+  pronunciationSizeSlider?.addEventListener('input', e => {
+    document.getElementById('korean-pronunciation-size-val').textContent = `${e.target.value}px`;
+    updateSliderFill(e.target);
+  });
   if (sSlider) {
     sSlider.addEventListener('input', (e) => {
       const val = e.target.value;
@@ -7491,6 +8011,11 @@ function renderSettingsPanel() {
   document.getElementById('deepl-key-input')?.addEventListener('input', updateTransEngineDesc);
   updateTransEngineDesc();
   setupLangPills('lyric-source-group', config.lyricSourceMode || 'ytm', v => { config.lyricSourceMode = v; });
+  setupLangPills('track-change-mode-group', normalizeTrackChangeMode(config.trackChangePlaybackMode), v => {
+    config.trackChangePlaybackMode = v;
+    // 「前のまま」に切り替えた時、まだ自分で選んだことが無ければ、今のモードを覚える
+    if (v === 'keep' && !_lastUserPlaybackMode) rememberUserPlaybackMode(currentPlaybackModeChoice());
+  });
   refreshUiLangGroup();
 
   if (draft) writeSettingsDraft(draft);
@@ -7582,10 +8107,11 @@ function renderSettingsPanel() {
     config.leftAlignInfo = document.getElementById('left-align-toggle').checked;
     const nextBarAutoHide = !!document.getElementById('bar-autohide-toggle')?.checked;
     if (typeof BarAutoHide !== 'undefined' && BarAutoHide.isEnabled() !== nextBarAutoHide) BarAutoHide.setEnabled(nextBarAutoHide);
+    const nextAutoContinue = !!document.getElementById('auto-continue-toggle')?.checked;
+    if (typeof AutoContinue !== 'undefined' && AutoContinue.isEnabled() !== nextAutoContinue) AutoContinue.setEnabled(nextAutoContinue);
     config.lyricStagger = document.getElementById('lyric-stagger-toggle').checked;
     config.fadePastLyrics = document.getElementById('fade-past-lyrics-toggle').checked;
     config.keepPastLyrics = !config.fadePastLyrics;
-    config.preferSongMode = document.getElementById('prefer-song-mode-toggle').checked;
     config.levelVolume = document.getElementById('level-volume-toggle').checked;
     VolumeLeveler.setEnabled(config.levelVolume);
     config.movieLyrics = document.getElementById('movie-lyrics-toggle').checked;
@@ -7595,6 +8121,10 @@ function renderSettingsPanel() {
     config.lowCpuMode = document.getElementById('low-cpu-toggle').checked;
     config.appleSyncStyle = document.getElementById('apple-sync-toggle').checked;
     // 試作: 韓国語の読み(korean-ruby.js)。切り替えたら下で描き直す
+    const prevKoreanPronunciation = typeof KoreanPronunciation !== 'undefined' && KoreanPronunciation.isEnabled();
+    const nextKoreanPronunciation = !!document.getElementById('korean-pronunciation-toggle')?.checked;
+    if (typeof KoreanPronunciation !== 'undefined' && prevKoreanPronunciation !== nextKoreanPronunciation) await KoreanPronunciation.setEnabled(nextKoreanPronunciation);
+    if (typeof KoreanPronunciation !== 'undefined') await KoreanPronunciation.setSize(document.getElementById('korean-pronunciation-size')?.value);
     const prevKoreanRuby = typeof KoreanRuby !== 'undefined' && KoreanRuby.isEnabled();
     const nextKoreanRuby = !!document.getElementById('korean-ruby-toggle')?.checked;
     if (typeof KoreanRuby !== 'undefined' && prevKoreanRuby !== nextKoreanRuby) KoreanRuby.setEnabled(nextKoreanRuby);
@@ -7602,6 +8132,7 @@ function renderSettingsPanel() {
     config.useSingerColors = document.getElementById('singer-colors-toggle').checked;
     config.alwaysShowMeaning = document.getElementById('meaning-always-toggle').checked;
     config.pipAutoOpen = document.getElementById('pip-auto-open-toggle').checked;
+    config.discordEnabled = document.getElementById('discord-enabled-toggle').checked;
     config.lyricWeight = document.getElementById('weight-slider').value;
     config.bgBrightness = document.getElementById('bright-slider').value;
     config.uiScale = normalizeUiScale(document.getElementById('ui-scale-slider')?.value);
@@ -7619,11 +8150,12 @@ function renderSettingsPanel() {
       storage.set('ytm_left_align', config.leftAlignInfo),
       storage.set('ytm_lyric_stagger', config.lyricStagger),
       storage.set('ytm_fade_past_lyrics', config.fadePastLyrics),
-      storage.set('ytm_prefer_song_mode', config.preferSongMode),
+      storage.set('ytm_track_change_mode', normalizeTrackChangeMode(config.trackChangePlaybackMode)),
       storage.set('ytm_level_volume', config.levelVolume !== false),
       storage.set('ytm_movie_lyrics', !!config.movieLyrics),
       storage.set('ytm_movie_skip_scenes', !!config.movieSkipScenes),
       storage.set('ytm_bar_autohide', nextBarAutoHide),
+      storage.set('ytm_auto_continue', nextAutoContinue),
       storage.set('ytm_apple_bg', config.appleBg),
       storage.set('ytm_low_cpu_mode', config.lowCpuMode),
       storage.set('ytm_apple_sync_style', config.appleSyncStyle),
@@ -7632,6 +8164,7 @@ function renderSettingsPanel() {
       storage.set('ytm_lrclib_fallback', config.useLrcLibFallback),
       storage.set(MEANING_ALWAYS_SHOW_KEY, config.alwaysShowMeaning),
       storage.set('ytm_pip_auto_open', config.pipAutoOpen),
+      storage.set('ytm_discord_enabled', config.discordEnabled),
       storage.set('ytm_main_lang', config.mainLang),
       storage.set('ytm_sub_lang', config.subLang),
       storage.set('ytm_ui_lang', config.uiLang),
@@ -7685,6 +8218,7 @@ function renderSettingsPanel() {
     const uiLanguageChanged = prevUiLang !== config.uiLang;
     const meaningAlwaysChanged = prevAlwaysShowMeaning !== config.alwaysShowMeaning;
     // 読みは表示言語でカナとローマ字が変わるので、言語を変えた時も描き直す
+    const koreanPronunciationChanged = prevKoreanPronunciation !== nextKoreanPronunciation || (nextKoreanPronunciation && uiLanguageChanged);
     const koreanRubyChanged = prevKoreanRuby !== nextKoreanRuby || (nextKoreanRuby && uiLanguageChanged);
 
     if (close) {
@@ -7710,8 +8244,9 @@ function renderSettingsPanel() {
         const metaNow = getMetadata();
         if (metaNow?.title && metaNow?.artist) await loadLyrics(metaNow);
       }
-    } else if (koreanRubyChanged && Array.isArray(lyricsData) && lyricsData.length) {
-      renderLyrics(lyricsData);
+    } else if ((koreanRubyChanged || koreanPronunciationChanged) && (animatedCaptionData || (Array.isArray(lyricsData) && lyricsData.length))) {
+      if (animatedCaptionData) renderAnimatedTimedText(animatedCaptionData);
+      else renderLyrics(lyricsData);
     }
 
     if (meaningAlwaysChanged) {
@@ -7756,8 +8291,20 @@ function renderSettingsPanel() {
   // 巻き添えで消えていた。消すのは設定のキーだけにする。
   document.getElementById('clear-all-btn').onclick = async () => {
     if (!confirm(t('settings_reset_confirm'))) return;
-    await Promise.all(SETTINGS_STORAGE_KEYS.map(key => storage.remove(key)));
-    location.reload();
+    // 確認ダイアログ中に期限が来た自動保存や保存の続きが、削除した設定を
+    // 書き戻さないようにする。実行中の書き込みだけは完了してから削除する。
+    settingsResetInProgress = true;
+    clearTimeout(settingsAutosaveTimer);
+    settingsAutosaveTimer = null;
+    settingsCommitAgain = false;
+    try {
+      while (settingsCommitInFlight) await settingsCommitInFlight;
+      await Promise.all(SETTINGS_STORAGE_KEYS.map(key => storage.remove(key)));
+      location.reload();
+    } catch (error) {
+      settingsResetInProgress = false;
+      throw error;
+    }
   };
 
   // すべての歌詞データを削除ボタンの処理
@@ -8034,6 +8581,15 @@ function renderSwitchItems(listEl, items, clearFirst) {
   });
 }
 
+let _movieModeLayoutWrapper = null;
+const setupLayoutMovieMode = () => {
+  // A background lyric fetch must leave YouTube Music's song/video switcher in place.
+  if (!document.body.classList.contains('ytm-custom-layout') ||
+    _movieModeLayoutWrapper === ui.wrapper || !isYTMPremiumUser()) return;
+  _movieModeLayoutWrapper = ui.wrapper;
+  setupMovieMode();
+};
+
 function initLayout() {
   // 既に組んだ UI がそのまま画面に居るなら、参照を取り直す必要は無い。
   // この関数は tick から毎回呼ばれるので、下の拾い直し(getElementById を
@@ -8044,6 +8600,7 @@ function initLayout() {
     ui.lyrics && ui.lyrics.isConnected &&
     document.getElementById('ytm-custom-wrapper') === ui.wrapper
   ) {
+    setupLayoutMovieMode();
     return;
   }
 
@@ -8081,6 +8638,7 @@ function initLayout() {
     // 既存の UI を拾い直すだけのこの経路で解説パネルを作り直すと、
     // 開いている間ずっと、ホバー中もスクロール中も中身が innerHTML ごと
     // 組み直される。中身の更新は初回生成時と setLyricsMeaningData に任せる。
+    setupLayoutMovieMode();
     return;
   }
   ui.bg = createEl('div', 'ytm-custom-bg');
@@ -8238,7 +8796,7 @@ function initLayout() {
   setupMeaningPanelHoverEvents();
   setupAutoHideEvents();
   setupScrollResumeEvents();
-  if (isYTMPremiumUser()) setupMovieMode(); //moviemode setup
+  setupLayoutMovieMode();
 
   // ここまで来たのは、器を新しく組んだ時だけ(既にあるならもっと上で帰っている)。
   // 組み直した直後の器は空なので、いま出していた歌詞をそのまま出し直す。
@@ -9436,6 +9994,10 @@ function renderLyrics(data) {
       PipManager.pipWindow.document.body.classList.toggle('ytm-singer-colors-enabled', !!config.useSingerColors);
     }
   }
+  if (typeof KoreanPronunciation !== 'undefined') {
+    KoreanPronunciation.decorate(ui.lyrics);
+    if (PipManager.pipLyricsContainer) KoreanPronunciation.decorate(PipManager.pipLyricsContainer);
+  }
   refreshCompletedLyrics(getCurrentPlaybackTimeSec(), document.querySelector('video')?.duration);
 }
 
@@ -9814,13 +10376,24 @@ const startLyricRowMotion = (container, target, primaryIndex) => {
   const shared = new Map();
   // 時間差の順番は、画面の中で拾った行だけで数える(上の行から 0, 1, 2…)
   let order = -1;
-  picked.forEach(({ row, y0, v0, wait, inView }) => {
-    if (inView) order += 1;
-    if (Math.abs(y0) < SCROLL_SETTLE_PX && Math.abs(v0) < SCROLL_SETTLE_VEL) return;
+  const moving = [];
+  picked.forEach((p) => {
+    if (p.inView) order += 1;
+    if (Math.abs(p.y0) < SCROLL_SETTLE_PX && Math.abs(p.v0) < SCROLL_SETTLE_VEL) return;
     const fresh = stagger ? Math.min(Math.max(order, 0), LYRIC_STAGGER_MAX_ROWS - 1) * LYRIC_STAGGER_DELAY : 0;
     // まだ待っている行は、残りの待ちと今回の順番の短い方。待ちを持ち越すだけだと、
     // 行が来るたびに距離だけ足されて、動き出しが前の行の順番のまま遅れていく。
-    const delay = wait !== null ? Math.min(wait, fresh) : fresh;
+    p.delay = p.wait !== null ? Math.min(p.wait, fresh) : fresh;
+    moving.push(p);
+  });
+  // 上の行は、下の行より後に動き出さない。動いている途中の行は待ち 0 のまま
+  // 動き続けるが、その上で止まり終えていた行には今回の順番の待ちが新しく付く。
+  // 行の間隔がばらつく曲(遅い行の直後に速い行)で、今の行の 2〜3 行下が
+  // 止まって待っている間に、まだ動いていた下の行が追い越して重なった。
+  for (let i = moving.length - 2; i >= 0; i--) {
+    moving[i].delay = Math.min(moving[i].delay, moving[i + 1].delay);
+  }
+  moving.forEach(({ row, y0, v0, delay }) => {
     const key = `${y0.toFixed(2)}|${v0.toFixed(1)}`;
     let built = shared.get(key);
     if (!built) {
@@ -10125,6 +10698,8 @@ function startLyricRafLoop() {
         t = applyMovieTime(t, v);
         // v.duration は曲ごとの長さ。ローカル時間はそれを超えないのでそのままクランプ
         t = Math.min(Math.max(0, t + (config.syncOffset / 1000)), v.duration);
+        // 曲が変わってすぐなのに曲の先まで進んだ時刻は前の曲のもの。曲の頭として扱う
+        if (isImplausibleTrackStartTime(t, _playbackRateForMotion)) t = 0;
 
         // 再生時間が大幅に巻き戻った場合（曲切替 or 後方シーク）の検出。
         // 次のスクロールを即時ジャンプにして、0秒位置からのゆっくりスクロールを防ぐ。
@@ -10223,6 +10798,8 @@ document.addEventListener('seeked', (e) => {
   if (e.target.tagName !== 'VIDEO') return;
   const t = e.target.currentTime;
   if (typeof t === 'number' && timeOffset > 0 && t < timeOffset) timeOffset = 0;
+  // 自分で飛ばした先は、曲が変わってすぐでも正しい時刻
+  _trackStartGuardAt = 0;
   for (const container of [ui.lyrics, PipManager.pipLyricsContainer]) {
     if (!container) continue;
     resetLyricRowMotion(container);
@@ -10388,6 +10965,16 @@ function paintActiveLyricRow(r, t) {
   if (!charSpans) charSpans = r._ytmCharSpans = Array.from(r.querySelectorAll('.lyric-char'));
   if (charSpans.length === 0) return false;
 
+  if (typeof KoreanPronunciation !== 'undefined') {
+    let elapsed = 0;
+    for (let i = 0; i < charSpans.length; i++) {
+      const start = Number(charSpans[i].dataset.time);
+      const end = Number(charSpans[i + 1]?.dataset.time);
+      if (!Number.isFinite(start) || t < start) break;
+      elapsed = i + (Number.isFinite(end) && end > start ? Math.min(1, (t - start) / (end - start)) : 1);
+    }
+    if (!KoreanPronunciation.paintTimed(r, t, charSpans)) KoreanPronunciation.paint(r, elapsed / charSpans.length);
+  }
   charSpans.forEach(sp => {
     if (sp._ytmTime === undefined) sp._ytmTime = parseFloat(sp.dataset.time || '0');
     const tt = sp._ytmTime;
@@ -10724,6 +11311,51 @@ function setupPlayerBarBlankClickGuard() {
   }, true);
 }
 
+// ── 空いている所のダブルクリックで全画面 ─────────────────────
+// 曲モードでも動画モードでも、Immersion の空いている所(背景・余白・歌詞の行の
+// 間・映像の上)をダブルクリックしたら、全画面にする / 戻す。
+// 全画面には YouTube Music 自身の全画面ボタンを押して入る。自前で requestFullscreen
+// すると、YTM は全画面と知らないまま(ytmusic-player-page に player-fullscreened が
+// 付かない)で、YTM の f キーと食い違う。YTM の全画面でも Immersion の見た目は
+// 変わらない(実機)。戻る時は exitFullscreen。YTM のボタンは入るだけで、全画面中に
+// 押しても戻らない。YTM は fullscreenchange を見て自分の印も外す(実機)。
+// 押せる物・選びたい文字の上では何もしない: ボタン類、歌詞の行(押すとその時刻へ
+// 飛ぶ)、ジャケット(押すと再生/一時停止)、曲名・アーティスト名とボタン列、解説。
+const FULLSCREEN_DBLCLICK_IGNORE = [
+  'button', 'a', 'input', 'textarea', 'select', 'label', '[contenteditable]',
+  '[role="button"]', '[role="slider"]', '[role="menu"]', 'dialog',
+  // 曲名の欄(#ytm-custom-info-area)ごとは外さない。曲モードでは左の列の
+  // 下半分まで広がっていて、空いて見える所でも効かなかった(実機)
+  '.lyric-line', '#ytm-artwork-container', '#ytm-custom-title', '#ytm-custom-artist',
+  '#ytm-btn-area', '#ytm-lyrics-source-debug', '#ytm-meaning-panel', '.ytm-upload-menu',
+  'ytmusic-av-toggle',
+].join(', ');
+const isImmersionBlankTarget = (target) => !!target?.closest
+  && document.body.classList.contains('ytm-custom-layout')
+  && !!target.closest('#ytm-custom-wrapper, #ytm-custom-bg')
+  && !target.closest(FULLSCREEN_DBLCLICK_IGNORE);
+const toggleImmersionFullscreen = () => {
+  let done;
+  if (document.fullscreenElement) {
+    done = document.exitFullscreen?.();
+  } else {
+    const ytmButton = document.querySelector('ytmusic-player .fullscreen-button');
+    if (ytmButton) (ytmButton.querySelector('button') || ytmButton).click();
+    // YTM のボタンが見つからない時(作りが変わった等)は、ページごと全画面にする
+    else done = document.documentElement.requestFullscreen?.();
+  }
+  done?.catch?.((e) => console.warn('[YTM] 全画面の切り替えに失敗', e));
+};
+// 2 回目の押し下げで、近くの言葉が選ばれて青くなるのを止める
+document.addEventListener('mousedown', (e) => {
+  if (e.button === 0 && e.detail > 1 && isImmersionBlankTarget(e.target)) e.preventDefault();
+}, true);
+document.addEventListener('dblclick', (e) => {
+  if (e.button !== 0 || !isImmersionBlankTarget(e.target)) return;
+  e.preventDefault();
+  toggleImmersionFullscreen();
+}, true);
+
 // ── 曲送り直後のメタデータの食い違い ─────────────────────────
 // 曲送りを 1 フレームずつ追うと(実機)、URL とプレイヤーバーの曲名が先に
 // 新しい曲になり、MediaSession(getMetadata が優先して読む)は 80ms 前後
@@ -10734,7 +11366,8 @@ function setupPlayerBarBlankClickGuard() {
 // 題名に次の曲のアーティスト名が並んでいた。
 // videoId が変わったのにプレイヤーバーと MediaSession の曲名が噛み合わない
 // 間は、切り替えを少し待つ。バー側は「（feat. …）」を付けることがあるので
-// 包含で見る。噛み合わないまま 1.5 秒たったら、従来どおり先へ進む。
+// 包含で見る。噛み合わないまま 1.5 秒たったら先へ進むが、その時は
+// MediaSession が変わるまでプレイヤーバーの曲名を使う(_untrustedSessionKey)。
 const META_SETTLE_MAX_MS = 1500;
 const LYRICS_LOAD_DEBOUNCE_MS = 250;
 const META_SETTLE_RETRY_MS = 90;
@@ -10785,7 +11418,13 @@ const shouldWaitForSettledMetadata = (meta, videoId) => {
     _metaSettleVideoId = videoId;
     _metaSettleSince = now;
   }
-  if (now - _metaSettleSince >= META_SETTLE_MAX_MS) return false;
+  if (now - _metaSettleSince >= META_SETTLE_MAX_MS) {
+    // 待ちきれなかった。MediaSession が前の曲のまま止まっていることがあり、
+    // それを使うと前の曲の歌詞を引いて新しい曲に出し続けていた。
+    // MediaSession が変わるまでは、もう新しい曲になっているプレイヤーバーを使う。
+    _untrustedSessionKey = `${meta.title}///${meta.artist}`;
+    return false;
+  }
   // MediaSession が追いついてもプレイヤーバーは動かないので、自分で見直す
   clearTimeout(_metaSettleTimer);
   _metaSettleTimer = setTimeout(() => requestImmersionTick(), META_SETTLE_RETRY_MS);
@@ -11395,6 +12034,7 @@ const balanceWizBar = () => {
   if (useTight !== tightNow) bar.toggleAttribute('data-ytmi-bar-tight', useTight);
 };
 
+let pendingTrackLyricsLoad = null;
 const tick = async () => {
   // Update PIP window state (throttled to once per second)
   if (PipManager && PipManager.pipWindow) {
@@ -11415,21 +12055,20 @@ const tick = async () => {
   const wasShown = document.body.classList.contains('ytm-custom-layout');
   const immersionShown = shouldShowImmersion();
   if (immersionShown !== wasShown) scheduleImmersionBarCheck();
-  // PiP は Immersion の外でも見え続ける。Immersion を閉じたりプレイヤーを
-  // 畳んだりした後も、曲の切り替わりと歌詞の取得だけはここで続ける。
-  // 以前はこの先へ進まなかったので、PiP に前の曲の題名と歌詞が残り、
-  // 前の曲の歌詞を新しい曲の再生位置で光らせていた。
-  // 器(ui.*)は PiP を開いた時点で組まれている。
+  // PiP と Discord の歌詞は Immersion を閉じた後も曲の切り替わりを追う。
+  // Discord の初回取得では非表示の器だけを組み、Immersion は開かない。
   const followForPip = !immersionShown && !!(PipManager && PipManager.pipWindow) && !!ui.lyrics;
+  const followForDiscord = !immersionShown && config.discordEnabled === true;
   if (!immersionShown) {
     if (wasShown) applyImmersionShown(false);
     if (typeof LyricCard !== 'undefined') LyricCard.cancel();
-    if (!followForPip) {
+    if (!followForPip && !followForDiscord) {
       // Immersion を閉じている間は再生位置を追えていない。
       // 次に開いた時、曲の切り替わりを見ていたことにしてはいけない。
       _wasTrackingPlayback = false;
       return;
     }
+    if (followForDiscord && (!ui.lyrics || !ui.lyrics.isConnected)) initLayout();
   } else {
     if (!wasShown) applyImmersionShown(true);
     initLayout();
@@ -11451,9 +12090,11 @@ const tick = async () => {
     }
   }
 
-  const meta = getMetadata();
+  let meta = getMetadata();
   if (!meta) return;
   if (shouldWaitForSettledMetadata(meta, getCurrentVideoId() || '')) return;
+  // 待ちきれずにプレイヤーバーの曲名へ切り替えた時は、読み直す
+  meta = getMetadata() || meta;
   // 「直前の tick でも追えていたか」を、フラグを更新する前に控える
   const wasTrackingBefore = _wasTrackingPlayback;
   _wasTrackingPlayback = true;
@@ -11494,6 +12135,8 @@ const tick = async () => {
     } else {
       timeOffset = 0;
     }
+    // 途中から開いた時(見届けていない)は、今の位置がそのまま正しい
+    _trackStartGuardAt = sawTransition ? performance.now() : 0;
 
     if (!config.saveSyncOffset) {
       if (isFirstSongDetected) {
@@ -11588,7 +12231,11 @@ const tick = async () => {
     refreshCandidateMenu();
     refreshLockMenu();
     resetLyricScrollState(ui.lyrics);
-    setTimeout(() => {
+    let trackLyricsStarted = false;
+    const loadTrackLyrics = async () => {
+      if (trackLyricsStarted) return;
+      trackLyricsStarted = true;
+      if (pendingTrackLyricsLoad === loadTrackLyrics) pendingTrackLyricsLoad = null;
       // この間に次の曲の切り替えを済ませていたら、そちらに任せる
       if (currentKey !== key || (currentLyricsVideoId || '') !== videoId) return;
       const metaNow = getMetadata() || meta;
@@ -11604,11 +12251,15 @@ const tick = async () => {
         requestImmersionTick();
         return;
       }
-      loadLyrics(metaNow);
+      await loadLyrics(metaNow);
       startLyricRafLoop();
       // 以前は 800ms 待っていた。メタデータの食い違いは上で待つようにしたので、
       // ここは連打で途中の曲をいちいち取りに行かないための間だけでよい。
       // 先読み済みの曲でも毎回 1.5 秒ほど歌詞が空になっていた(実機)。
+    };
+    pendingTrackLyricsLoad = loadTrackLyrics;
+    setTimeout(() => {
+      void loadTrackLyrics();
     }, LYRICS_LOAD_DEBOUNCE_MS);
   } else {
     if (meta.src && meta.src !== _artworkSrcShown) {
@@ -11619,6 +12270,15 @@ const tick = async () => {
     if (_artistLinkPendingKey === currentKey && barHasArtistLinks()) updateArtistLink(meta);
   }
 };
+
+// Called by extension messages, which do not depend on hidden-page timers or
+// animation frames. The normal visible UI keeps its short track-change debounce.
+async function refreshDiscordPlayback() {
+  await tick();
+  const load = pendingTrackLyricsLoad;
+  pendingTrackLyricsLoad = null;
+  if (load) await load();
+}
 
 // 背景に使う画像の読み込み世代。
 // 曲が変わっても前の画像の読み込みは止まらない(DOM から外しても onload は
@@ -11999,8 +12659,11 @@ const runtimeSettingsReady = (async function applySavedRuntimeSettings() {
   if (savedAppleSync !== null) config.appleSyncStyle = !!savedAppleSync;
   // 試作: 韓国語の読み(korean-ruby.js)。歌詞を描く前に入り切りを読んでおく
   if (typeof KoreanRuby !== 'undefined') await KoreanRuby.load();
+  if (typeof KoreanPronunciation !== 'undefined') await KoreanPronunciation.load();
   // 操作バーを自動で隠す(bar-autohide.js)
   if (typeof BarAutoHide !== 'undefined') await BarAutoHide.load();
+  // 一時停止の確認を自動で閉じる(auto-continue.js)
+  if (typeof AutoContinue !== 'undefined') await AutoContinue.load();
   if (savedSingerColors !== null) config.useSingerColors = !!savedSingerColors;
   document.body.classList.toggle('ytm-singer-colors-enabled', !!config.useSingerColors);
   applyAppleSyncClass();
@@ -12035,10 +12698,15 @@ const runtimeSettingsReady = (async function applySavedRuntimeSettings() {
   document.body.classList.toggle('ytm-align-left', !!config.leftAlignInfo);
   await restoreLyricEffectsPreferences();
   document.body.classList.toggle('ytm-keep-past-lyrics', !!config.keepPastLyrics);
-  const preferSongModeStored = await storage.get('ytm_prefer_song_mode');
-  if (preferSongModeStored !== null && preferSongModeStored !== undefined) {
-    config.preferSongMode = !!preferSongModeStored;
+  const trackChangeModeStored = await storage.get('ytm_track_change_mode');
+  if (TRACK_CHANGE_MODES.includes(trackChangeModeStored)) {
+    config.trackChangePlaybackMode = trackChangeModeStored;
+  } else if ((await storage.get('ytm_prefer_song_mode')) === false) {
+    // 以前の「曲が変わったら「曲」モードに切り替える」をオフにしていた人は、何もしない方
+    config.trackChangePlaybackMode = 'ytm';
   }
+  const lastPlaybackModeStored = await storage.get('ytm_last_playback_mode');
+  if (lastPlaybackModeStored === 'song' || lastPlaybackModeStored === 'video') _lastUserPlaybackMode = lastPlaybackModeStored;
   const levelVolumeStored = await storage.get('ytm_level_volume');
   if (levelVolumeStored !== null && levelVolumeStored !== undefined) config.levelVolume = !!levelVolumeStored;
   VolumeLeveler.setEnabled(config.levelVolume !== false);

@@ -345,6 +345,12 @@ const forceStyle = pipDoc.createElement('style');
                       opacity 1s ease, visibility 0s linear 1s !important;
         }
         
+        @font-face { font-family: "YTM-Pretendard"; src: url("${chrome.runtime.getURL('src/assets/fonts/PretendardVariable.woff2')}") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+        .lyric-pronunciation.caption-2, .lyric-pronunciation-word { font-family: "YTM-Pretendard", sans-serif; }
+        .lyric-line.active .lyric-pronunciation-timed .lyric-pronunciation-word { background: linear-gradient(to right, currentColor var(--pronunciation-progress, 0%), color-mix(in srgb, currentColor 42%, transparent) var(--pronunciation-progress, 0%)); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        .lyric-pronunciation.caption-2 { display: block; min-height: 20px; margin-top: 4px; font-size: 20px; line-height: 1.4; font-weight: 600; opacity: 0.95; letter-spacing: normal; white-space: normal; overflow-wrap: anywhere; -webkit-text-fill-color: currentColor; }
+        .lyric-line.active .lyric-pronunciation-sync { background: linear-gradient(to right, currentColor var(--pronunciation-progress, 0%), color-mix(in srgb, currentColor 42%, transparent) var(--pronunciation-progress, 0%)); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent !important; }
+        .lyric-pronunciation[hidden] { display: none; }
         .lyric-translation { font-size: 0.6em; opacity: 0.5; font-weight: 600; margin-top: 4px; display: block; }
         
         body.ytm-no-timestamp .lyric-line { 
@@ -491,23 +497,31 @@ const forceStyle = pipDoc.createElement('style');
           body.ytm-pip-video #pip-title,
           body.ytm-pip-video #pip-artist { text-shadow: 0 1px 6px rgba(0,0,0,0.6); }
           body.ytm-pip-video #pip-artist { color: rgba(255,255,255,0.75); }
-          /* ボタンの丸は、すりガラス(backdrop-filter)をやめて暗い色で塗る。
-             白 10% + 後ろのぼかしだと、丸の色は真後ろの映像の色そのものになる。
-             MV は場面がどんどん変わるので、丸が明るくなったり暗くなったりを
-             繰り返してチカチカして見えた(曲の PiP の背景はゆっくり動くので目立たない)。 */
+          /* 映像の上のボタンは丸を描かず、白いアイコンに影を付ける(動画プレーヤーと同じ作り)。
+             丸は半透明だと、真後ろの映像がそのまま透ける。すりガラス(白 10% + ぼかし)では
+             丸が映像の色そのものになり、暗い色(黒 42%)に替えても映像の明るさの 6 割が
+             透けた。MV は場面がどんどん変わるので、丸だけが明るくなったり暗くなったりを
+             繰り返してチカチカした(実測で 1 フレームに最大 60 段階)。
+             押せる所の目安は、乗った時に少し大きくすることで示す。 */
           body.ytm-pip-video .control-btn {
-            background: rgba(0, 0, 0, 0.42);
+            background: transparent;
             backdrop-filter: none; -webkit-backdrop-filter: none;
-            transition: background-color 0.2s ease, transform 0.2s ease;
+            filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.5)) drop-shadow(0 0 10px rgba(0, 0, 0, 0.35));
+            transition: transform 0.2s ease;
           }
-          body.ytm-pip-video .control-btn:hover { background: rgba(0, 0, 0, 0.6); }
-          body.ytm-pip-video .control-btn:active { background: rgba(0, 0, 0, 0.7); }
-          body.ytm-pip-video .controls-box { opacity: 0; transition: opacity 0.25s ease; }
-          body.ytm-pip-video:hover .controls-box { opacity: 1; }
+          body.ytm-pip-video .control-btn:hover { background: transparent; transform: scale(1.12); }
+          body.ytm-pip-video .control-btn:active { background: transparent; transform: scale(0.92); }
+          body.ytm-pip-video .main-btn svg { width: 40px; height: 40px; }
+          body.ytm-pip-video .sub-btn svg { width: 26px; height: 26px; }
+          body.ytm-pip-video .top-right-btn svg { width: 22px; height: 22px; }
+          /* 隠す時だけ少し待つ。窓の縁や Chrome の枠をかすめて :hover が一瞬外れると、
+             ボタン一式が消えてすぐ戻り、点滅して見えた。出す時は待たない。 */
+          body.ytm-pip-video .controls-box { opacity: 0; transition: opacity 0.25s ease 0.4s; }
+          body.ytm-pip-video:hover .controls-box { opacity: 1; transition-delay: 0s; }
           body.ytm-pip-video:not(:hover) .control-btn { pointer-events: none; }
           /* ★だけはボタンなので、操作ボタンと同じく乗った時だけ */
-          body.ytm-pip-video #pip-like-btn { opacity: 0; transition: opacity 0.25s ease; }
-          body.ytm-pip-video:hover #pip-like-btn { opacity: 1; }
+          body.ytm-pip-video #pip-like-btn { opacity: 0; transition: opacity 0.25s ease 0.4s, transform 0.2s ease; }
+          body.ytm-pip-video:hover #pip-like-btn { opacity: 1; transition-delay: 0s, 0s; }
 
           /* 歌詞は本体の動画モード(style.css の #ytm-lyrics-stage.moviemode)と
              同じ作り: 右寄りの帯に右揃え、前後の行は薄く、字の後ろに柔らかい影。
@@ -556,6 +570,17 @@ const forceStyle = pipDoc.createElement('style');
           }
           body.ytm-pip-video .artwork-box { display: none; }
           body.ytm-pip-video .pip-header { top: 56.25vw; padding: 14px 24px 10px; }
+          /* 操作ボタンの丸は透けない色で塗る。すりガラス(白 10% + ぼかし)のままだと、
+             後ろを流れる歌詞が丸に透け、明るい今の行が丸の後ろを通るたびに丸だけが
+             1 フレームで 20〜35 段階明るくなったり暗くなったりして、横長の窓の時と
+             同じくチカチカした(Windows で報告、2026-11)。色はすりガラスの丸が
+             暗い背景の上で見えていた明るさに合わせる */
+          body.ytm-pip-video .controls-box .control-btn {
+            background: rgb(62, 62, 66);
+            backdrop-filter: none; -webkit-backdrop-filter: none;
+          }
+          body.ytm-pip-video .controls-box .control-btn:hover { background: rgb(80, 80, 84); }
+          body.ytm-pip-video .controls-box .control-btn:active { background: rgb(96, 96, 100); }
           body.ytm-pip-video:not(.ytm-animated-caption-mode) #pip-lyrics-container {
             top: calc(56.25vw + 64px);
             padding-top: 24px;
@@ -625,6 +650,7 @@ pipDoc.body.innerHTML = `
 
       this.pipLyricsContainer = pipDoc.getElementById('pip-lyrics-container');
       this.pipLyricsContainer.innerHTML = ui.lyrics.innerHTML;
+      if (typeof KoreanPronunciation !== 'undefined') KoreanPronunciation.decorate(this.pipLyricsContainer);
       this.pipLyricsContainer._lastScrolledIndex = -1;
       this.pipLyricsContainer._isUserScrolling = false;
       this.pipLyricsContainer._isProgrammaticScrolling = false;

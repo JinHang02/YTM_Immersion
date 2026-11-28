@@ -2939,12 +2939,17 @@ body.ytm-custom-layout ytmusic-miniplayer .ytMusicMiniPlayerTrackInfo {
   display: none !important;
 }
 
-/* シークバーは上端いっぱいに付いている。角丸で両端が切れないよう内側へ寄せる */
+/* シークバーは上端いっぱいに付いている。角丸で両端が切れないよう内側へ寄せる。
+   縦は線をバーの上端に乗せる(旧バーと同じ)。YTM は枠を translateY で上へずらして
+   いて、以前は -50% だったのが -100% に変わり、線がバーの上端から 8.5px 浮いて
+   見えた(実機、2026-11)。ずらし方を -50% に固定して、YTM の変更に左右されない
+   ようにする */
 body.ytm-custom-layout ytmusic-miniplayer .ytMusicMiniPlayerProgressBarWrapper {
   left: calc(40px * var(--ytm-ui-scale)) !important;
   right: calc(40px * var(--ytm-ui-scale)) !important;
   width: auto !important;
   top: 2px !important;
+  transform: translateY(-50%) !important;
 }
 
 /* シークバーの当たり判定を、時刻の吹き出しが出る範囲と揃える。
@@ -3284,11 +3289,14 @@ body:not(.ytm-custom-layout) ytmusic-player-bar tp-yt-paper-slider#progress-bar 
    YTM のままにして、角丸(16px)で両端が浮かないよう内側へ寄せるだけにする。
    旧バーの指定(左 -5px・幅 98%+5px・z-index 10)を当てると、線が角丸の外へ
    はみ出し、音量の縦スライダー(右の列、z-index 2)の下半分にも被さって、
-   アイコンからスライダーへマウスを上げる途中で吹き出しが閉じていた */
+   アイコンからスライダーへマウスを上げる途中で吹き出しが閉じていた。
+   縦のずらし方は Immersion 中と同じく translateY(-50%) に固定する。YTM が
+   -100% に変えたので、線がバーの上端から 10px 上に浮いていた(2026-11) */
 body:not(.ytm-custom-layout) ytmusic-miniplayer .ytMusicMiniPlayerProgressBarWrapper {
   left: 16px !important;
   right: 16px !important;
   width: auto !important;
+  transform: translateY(-50%) !important;
 }
 
 body:not(.ytm-custom-layout) #player-bar-background {
@@ -5073,6 +5081,276 @@ a.settings-link-btn svg {
   display: block;
 }
 
+.ytm-discord-auth-dialog,
+.ytm-discord-test-dialog {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  padding: 26px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 20px;
+  background: #181921;
+  color: #f5f5ff;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
+  font: 14px/1.7 system-ui, sans-serif;
+}
+
+.ytm-discord-auth-dialog::backdrop,
+.ytm-discord-test-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+
+.ytm-discord-auth-dialog h3,
+.ytm-discord-test-dialog h3 {
+  margin: 0 0 12px;
+  font-size: 19px;
+}
+
+.ytm-discord-auth-dialog a,
+.ytm-discord-test-dialog a {
+  color: #aab2ff;
+  text-underline-offset: 3px;
+}
+
+.ytm-discord-auth-dialog .ytm-discord-auth-note {
+  color: #bfc0d0;
+  font-size: 12px;
+}
+
+.ytm-discord-auth-dialog button {
+  margin-top: 8px;
+}
+
+#panel-integrations a.settings-action-btn {
+  text-decoration: none;
+  text-align: center;
+}
+
+.ytm-discord-test-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.ytm-discord-test-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.ytm-discord-test-dialog > h3,
+.ytm-discord-test-dialog > .ytm-discord-test-footer {
+  flex-shrink: 0;
+}
+
+.ytm-discord-test-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ytm-discord-test-summary {
+  margin: 0 0 18px;
+  padding: 15px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ytm-discord-test-summary[data-level="success"] {
+  border-color: rgba(105, 215, 160, 0.3);
+  background: rgba(105, 215, 160, 0.07);
+}
+
+.ytm-discord-test-summary[data-level="warning"] {
+  border-color: rgba(237, 194, 111, 0.3);
+  background: rgba(237, 194, 111, 0.07);
+}
+
+.ytm-discord-test-summary[data-level="error"] {
+  border-color: rgba(255, 131, 145, 0.3);
+  background: rgba(255, 131, 145, 0.07);
+}
+
+.ytm-discord-test-summary h4 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.ytm-discord-test-summary p {
+  margin: 7px 0 0;
+  color: #c7c8d5;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.ytm-discord-test-checks {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.ytm-discord-test-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ytm-discord-test-check:last-child {
+  border-bottom: 0;
+}
+
+.ytm-discord-test-badge {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: #babccc;
+  font-size: 14px;
+  font-weight: 750;
+  line-height: 1;
+}
+
+.ytm-discord-test-check[data-state="pass"] .ytm-discord-test-badge {
+  color: #8ce0b4;
+  background: rgba(105, 215, 160, 0.13);
+}
+
+.ytm-discord-test-check[data-state="fail"] .ytm-discord-test-badge {
+  color: #ff9aa5;
+  background: rgba(255, 131, 145, 0.13);
+}
+
+.ytm-discord-test-check[data-state="wait"] .ytm-discord-test-badge {
+  color: #efd095;
+  background: rgba(237, 194, 111, 0.13);
+}
+
+.ytm-discord-test-label {
+  display: block;
+  color: #efeff7;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.ytm-discord-test-detail {
+  display: block;
+  margin-top: 3px;
+  color: #b4b6c7;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.ytm-discord-test-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+
+.ytm-discord-test-actions .settings-action-btn {
+  max-width: 100%;
+  text-decoration: none;
+  white-space: normal;
+}
+
+.ytm-discord-test-note {
+  display: block;
+  color: #b4b6c7;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.ytm-discord-test-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+
+@media (max-width: 480px) {
+  .ytm-discord-test-dialog {
+    padding: 20px;
+  }
+}
+
+.ytm-discord-setup-card .ytm-discord-setup-intro {
+  margin: 0;
+  padding: 16px 18px 12px;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.ytm-discord-setup-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: discord-setup;
+}
+
+.ytm-discord-setup-steps li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 14px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  counter-increment: discord-setup;
+}
+
+.ytm-discord-setup-steps li::before {
+  content: counter(discord-setup);
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.75);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.ytm-discord-setup-step-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ytm-discord-setup-steps .settings-action-btn {
+  align-self: center;
+  max-width: 100%;
+}
+
+.ytm-discord-setup-note {
+  margin: 0;
+  padding: 0 18px 16px 52px;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+@media (max-width: 760px) {
+  .ytm-discord-setup-steps li {
+    grid-template-columns: 24px minmax(0, 1fr);
+  }
+
+  .ytm-discord-setup-steps .settings-action-btn {
+    grid-column: 2;
+    justify-self: start;
+    white-space: normal;
+  }
+}
+
 /* videoId からもサムネイルを引けなかった行だけの保険 */
 .queue-img-fallback {
   display: flex;
@@ -6380,6 +6658,23 @@ body.ytm-custom-layout.ytm-movie-lyrics #my-lyrics-container.moviemode .lyric-li
   transform-origin: right;
 }
 
+/* 押せる所・乗せて明るくなる所は、字のある所だけ。行は帯の幅いっぱい
+   (画面の 40% から右端まで)の箱なので、短い行の左に空いた映像の上を押しても
+   その行へ飛び、ダブルクリックの全画面も効かなかった。行そのものは押せなく
+   して、中の本文・訳・ハモリ・歌手名の箱を字の幅に縮め(右揃えのまま)、
+   そこだけ押せるようにする。押した先は .lyric-line まで遡って扱うので、
+   シークも乗せた時の明るさ(:hover は親にも付く)も今までどおり働く */
+body.ytm-custom-layout.ytm-movie-lyrics #my-lyrics-container.moviemode .lyric-line {
+  pointer-events: none;
+}
+
+body.ytm-custom-layout.ytm-movie-lyrics #my-lyrics-container.moviemode .lyric-line :is(.lyric-main, .lyric-translation, .lyric-bg, .lyric-singer-name) {
+  width: fit-content;
+  max-width: 100%;
+  margin-left: auto;
+  pointer-events: auto;
+}
+
 /* 曲が変わった直後の Loading...。曲モード用の置き方(帯の幅いっぱいの中央、
    高さ 80%)のままだと、右下の帯の中ほど=画面の真ん中寄りに出ていた。
    歌詞の最初の行が来る所(帯の上の余白のすぐ下 = 今の行の位置)に、
@@ -6583,6 +6878,11 @@ body.ytm-custom-layout.ytm-movie-cut #ytm-lyrics-stage.moviemode {
     text-align: left;
     transform-origin: left;
   }
+  /* 字の幅に縮めた箱(押せる所)も左に寄せる */
+  body.ytm-custom-layout.ytm-movie-lyrics #my-lyrics-container.moviemode .lyric-line :is(.lyric-main, .lyric-translation, .lyric-bg, .lyric-singer-name) {
+    margin-left: 0;
+    margin-right: auto;
+  }
   body.ytm-custom-layout.ytm-movie-lyrics #my-lyrics-container.moviemode .lyric-loading {
     align-items: flex-start;
     text-align: left;
@@ -6653,4 +6953,44 @@ body.ytm-custom-layout.ytmi-nav-yield ytmusic-nav-bar:not(:has(ytmusic-search-bo
   body.ytm-custom-layout:not(.ytm-movie-mode) #ytm-lyrics-source-debug.ytm-source-inline {
     display: none;
   }
+}
+
+/* Caption 2: pronunciation stays outside karaoke spans and retains line wrapping. */
+.lyric-pronunciation.caption-2 {
+  display: block;
+  min-height: 20px;
+  margin-top: 4px;
+  font-size: 20px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: inherit;
+  opacity: 0.95;
+  letter-spacing: normal;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  -webkit-text-fill-color: currentColor;
+}
+.lyric-pronunciation[hidden] { display: none; }
+
+.lyric-line.active .lyric-pronunciation-sync {
+  background: linear-gradient(to right, currentColor var(--pronunciation-progress, 0%), color-mix(in srgb, currentColor 42%, transparent) var(--pronunciation-progress, 0%));
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent !important;
+}
+
+@font-face {
+  font-family: "YTM-Pretendard";
+  src: url("chrome-extension://__MSG_@@extension_id__/src/assets/fonts/PretendardVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+.lyric-pronunciation.caption-2, .lyric-pronunciation-word { font-family: "YTM-Pretendard", sans-serif; }
+.lyric-line.active .lyric-pronunciation-timed .lyric-pronunciation-word {
+  background: linear-gradient(to right, currentColor var(--pronunciation-progress, 0%), color-mix(in srgb, currentColor 42%, transparent) var(--pronunciation-progress, 0%));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }

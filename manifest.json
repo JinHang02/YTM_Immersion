@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
+  "minimum_chrome_version": "120",
   "name": "YTM-Immersion",
-  "version": "3.0.2",
+  "version": "3.0.6",
   "description": "YouTube Musicをもっと美しく",
   "permissions": [
     "storage",
+    "alarms",
     "unlimitedStorage"
   ],
   "host_permissions": [
@@ -64,13 +66,16 @@
         "src/js/module/ytm-lyrics.js",
         "src/js/module/budoux-ja.js",
         "src/js/module/korean-ruby.js",
+        "src/js/module/korean-pronunciation.js",
         "src/js/module/builtin-translate.js",
         "src/js/module/bar-autohide.js",
+        "src/js/module/auto-continue.js",
         "src/js/module/fluid-bg.js",
         "src/js/module/volume-leveler.js",
         "src/js/module/video-quality.js",
         "src/js/module/video-title.js",
         "src/js/module/lyrics-ui.js",
+        "src/js/module/now-playing.js",
         "src/js/content.js"
       ],
       "css": [
